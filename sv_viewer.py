@@ -9,12 +9,13 @@ import os
 import sys
 from pathlib import Path
 
-from PyQt6.QtCore import Qt
+from PyQt6.QtCore import QProcess, Qt
 from PyQt6.QtGui import QAction, QKeySequence
 from PyQt6.QtWidgets import (QApplication, QCheckBox, QDialog, QFileDialog, QLabel,
                              QMainWindow, QMessageBox, QPlainTextEdit, QPushButton, QSplitter, QToolBar,
                              QVBoxLayout, QWidget)
 
+import asm_link
 import model
 import theme
 from diagram import Diagram
@@ -53,6 +54,8 @@ class Window(QMainWindow):
         self.diagram.box_clicked.connect(self.click)
         self.diagram.source_wanted.connect(self.show_source)
         self.diagram.use_wanted.connect(self.show_use)
+        self.diagram.asm_wanted.connect(self.show_asm)
+        self.diagram.can_show_asm = lambda: asm_link.find() is not None
         self._build_toolbar()
         self.info = QLabel()
         self.info.setMinimumWidth(1)
@@ -213,6 +216,39 @@ class Window(QMainWindow):
         note = "no source found for " if box.kind == "unresolved" else "instance of "
         self.source.show_file(*box.where, html.escape(note + box.module))
         self.diagram.select(box.id)
+
+    def show_asm(self, box):
+        """Open the module as a chart in asm2rtl, after checking that it can be converted."""
+        folder, module = asm_link.find(), box.module
+        try:
+            wanted = asm_link.request(box.target)
+        except OSError as e:
+            QMessageBox.warning(self, "Cannot view as ASM + datapath", str(e))
+            return
+        check = QProcess(self)
+
+        def finished(code, status):
+            check.deleteLater()
+            self.info.setText("")
+            if code == 0 and status == QProcess.ExitStatus.NormalExit:
+                # Detached: the chart stays open, with any edits, when this program quits.
+                QProcess.startDetached(*asm_link.command(folder, wanted))
+                self.info.setText(f"Opening {html.escape(module)} in asm2rtl")
+            else:
+                why = bytes(check.readAllStandardError()).decode(errors="replace").strip()
+                QMessageBox.information(self, "Cannot view as ASM + datapath",
+                                        why or "asm2rtl stopped without a message")
+
+        def failed(error):
+            if error == QProcess.ProcessError.FailedToStart:
+                check.deleteLater()
+                self.info.setText("")
+                QMessageBox.warning(self, "Cannot start asm2rtl", check.errorString())
+
+        check.finished.connect(finished)
+        check.errorOccurred.connect(failed)
+        self.info.setText(f"Converting {html.escape(module)}")
+        check.start(*asm_link.command(folder, wanted, check=True))
 
     # ---- drawing
     def draw(self):

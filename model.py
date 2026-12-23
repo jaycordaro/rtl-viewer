@@ -91,6 +91,15 @@ class Module:
                 last = end[1]
         return file, line, max(line, last)
 
+    def files(self):
+        """The module's file, after the files of the packages it needs."""
+        return self.design.with_packages(self.source()[0])
+
+    def overrides(self):
+        """{name: value} of the parameters this instance sets."""
+        return {p.name: str(p.value) for p in self.symbol.body
+                if p.kind == K.Parameter and p.isOverridden and not p.isLocalParam}
+
     def has_submodules(self):
         return next(_children(self.symbol.body), None) is not None
 
@@ -99,10 +108,11 @@ class Module:
 
 
 class Design:
-    def __init__(self, compilation, trees, source_manager, files, missing):
+    def __init__(self, compilation, trees, source_manager, files, missing, defines, incdirs):
         self._keep = (compilation, trees)        # slang objects refer into these
         self._sm = source_manager
         self.files = files
+        self.defines, self.incdirs = defines, incdirs
         self.missing = missing                   # paths named in a .f list that do not exist
         self._compilation = compilation
         self.tops = [Module(self, s) for s in compilation.getRoot().topInstances]
@@ -111,6 +121,23 @@ class Design:
         sm = self._sm
         loc = sm.getFullyExpandedLoc(loc)
         return str(sm.getFullPath(loc.buffer)), sm.getLineNumber(loc)
+
+    def with_packages(self, file):
+        """`file` preceded by the files of all packages it uses, directly or not."""
+        homes = {p.name: self.locate(p.location)[0] for p in self._compilation.getPackages()
+                 if p.name != "std"}
+        order, seen = [], set()
+
+        def add(f):
+            if f in seen:
+                return
+            seen.add(f)
+            for name in re.findall(r"\b(\w+)\s*::", Path(f).read_text(errors="replace")):
+                if name in homes:
+                    add(homes[name])
+            order.append(f)
+        add(file)
+        return order
 
     def find(self, path):
         """The Module at a hierarchical path, or None."""
@@ -258,7 +285,8 @@ def load(paths, defines=(), incdirs=()):
     compilation = ast.Compilation()
     for t in trees:
         compilation.addSyntaxTree(t)
-    design = Design(compilation, trees, sm, files, out["missing"])
+    design = Design(compilation, trees, sm, files, out["missing"], out["defines"],
+                    pp.additionalIncludePaths)
     if not design.tops:
         raise LoadError(f"Read {len(files)} files but found no top-level module.\n\n"
                         + design.problems()[1][:3000])

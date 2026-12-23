@@ -10,11 +10,6 @@ import sv_viewer
 SOC = Path(__file__).resolve().parent.parent / "examples" / "soc"
 
 
-@pytest.fixture(scope="session")
-def app():
-    return QApplication.instance() or QApplication([])
-
-
 @pytest.fixture
 def window(app):
     w = sv_viewer.Window()

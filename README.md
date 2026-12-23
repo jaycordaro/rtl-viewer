@@ -20,10 +20,26 @@ have somewhere to go.
 
 - Click a wire to highlight it and list what it connects. Hover for a tooltip.
 - Right-click a box for its RTL or the place where it is instantiated.
+- With [asm2rtl](https://github.com/jaycordaro/asm2rtl) installed, right-click a box and choose
+  "View as ASM + datapath" to open its state machine as a chart. See below.
 - Drag to pan; pinch or Cmd+scroll to zoom; Cmd+0 fits the diagram.
 - Cmd+[ goes back, Cmd+Up goes to the enclosing module, Cmd+R reads the files again.
 - Identical instances from a generate loop or instance array share one box. "Expand arrays" splits them.
 - An interface is drawn as one thick wire.
+
+## View as ASM + datapath
+
+The option appears when an asm2rtl folder is found beside this one, in your home folder, or where the
+`ASM2RTL` environment variable points. asm2rtl runs in its own `.venv` if it has one.
+
+The module opens as a new chart in asm2rtl. Datapath operations are drawn as register transfers in the
+chart's boxes; what does not depend on the state is under Other logic. asm2rtl does not fill its Data
+plane tab from RTL.
+
+- The module needs a state machine that asm2rtl can read. If it has none, you get asm2rtl's reason.
+- Ports must be plain vectors: no enums, structs or interfaces.
+- The chart's parameters have the values of the instance you clicked, and `-D` and `-I` apply. Macros
+  that are only defined in another source file, without an include, are not found.
 
 ## Limits
 
@@ -34,4 +50,4 @@ have somewhere to go.
 ## Code
 
 `model.py` reads the design with slang, `layout.py` places and routes, `diagram.py` and `source_view.py`
-are the two panes, `sv_viewer.py` is the window. Tests: `python -m pytest tests` (needs pytest).
+are the two panes, `sv_viewer.py` is the window, `asm_link.py` starts asm2rtl. Tests: `python -m pytest tests` (needs pytest).

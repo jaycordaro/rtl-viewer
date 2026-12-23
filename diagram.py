@@ -212,6 +212,7 @@ class Diagram(QGraphicsView):
     box_clicked = pyqtSignal(object)          # Box
     source_wanted = pyqtSignal(object)        # Box, from the context menu
     use_wanted = pyqtSignal(object)           # Box, from the context menu
+    asm_wanted = pyqtSignal(object)           # Box, from the context menu
     message = pyqtSignal(str)
 
     def __init__(self, colors):
@@ -225,6 +226,7 @@ class Diagram(QGraphicsView):
         self.setTransformationAnchor(QGraphicsView.ViewportAnchor.AnchorUnderMouse)
         self.setRenderHint(QPainter.RenderHint.TextAntialiasing)
         self.boxes, self.wires = [], []
+        self.can_show_asm = lambda: False         # set by the window
         self._press = None
         self._fitted = True
 
@@ -368,12 +370,16 @@ class Diagram(QGraphicsView):
 
     def contextMenuEvent(self, event):
         item = self._item(event.pos(), BoxItem)
-        if not item:
-            return
+        if item:
+            self.menu_for(item.box).exec(event.globalPos())
+
+    def menu_for(self, box):
         menu = QMenu(self)
-        if item.box.target:
-            menu.addAction("Show RTL", lambda: self.source_wanted.emit(item.box))
-        if item.box.where:
-            menu.addAction("Show where it is instantiated",
-                           lambda: self.use_wanted.emit(item.box))
-        menu.exec(event.globalPos())
+        if box.target:
+            menu.addAction("Show RTL", lambda: self.source_wanted.emit(box))
+        if box.where:
+            menu.addAction("Show where it is instantiated", lambda: self.use_wanted.emit(box))
+        if box.target and self.can_show_asm():
+            menu.addSeparator()
+            menu.addAction("View as ASM + datapath", lambda: self.asm_wanted.emit(box))
+        return menu
