@@ -1,0 +1,273 @@
+#!/usr/bin/env python3
+"""Browse a SystemVerilog codebase as block diagrams.
+
+    python sv_viewer.py [folder, .sv/.v files or .f file lists] [-D NAME[=VALUE]] [-I DIR]
+"""
+import argparse
+import html
+import os
+import sys
+from pathlib import Path
+
+from PyQt6.QtCore import Qt
+from PyQt6.QtGui import QAction, QKeySequence
+from PyQt6.QtWidgets import (QApplication, QCheckBox, QDialog, QFileDialog, QLabel,
+                             QMainWindow, QMessageBox, QPlainTextEdit, QPushButton, QSplitter, QToolBar,
+                             QVBoxLayout, QWidget)
+
+import model
+import theme
+from diagram import Diagram
+from source_view import SourceView
+
+
+class Window(QMainWindow):
+    def __init__(self, defines=(), incdirs=()):
+        super().__init__()
+        self.defines, self.incdirs = defines, incdirs
+        self.paths, self.design = [], None
+        self.here = None                 # Module being shown; None is the list of top modules
+        self.history = []
+        self.report = ""
+        self.colors = theme.colors(self.palette())
+
+        self.diagram = Diagram(self.colors)
+        self.source = SourceView(self.colors)
+        self.crumbs = QLabel()
+        self.crumbs.setContentsMargins(10, 6, 10, 6)
+        self.crumbs.linkActivated.connect(self._crumb_clicked)
+        left = QWidget()
+        column = QVBoxLayout(left)
+        column.setContentsMargins(0, 0, 0, 0)
+        column.setSpacing(0)
+        column.addWidget(self.crumbs)
+        column.addWidget(self.diagram, 1)
+        split = QSplitter()
+        split.addWidget(left)
+        split.addWidget(self.source)
+        split.setStretchFactor(0, 3)
+        split.setStretchFactor(1, 2)
+        split.setSizes([900, 560])
+        self.setCentralWidget(split)
+
+        self.diagram.box_clicked.connect(self.click)
+        self.diagram.source_wanted.connect(self.show_source)
+        self.diagram.use_wanted.connect(self.show_use)
+        self._build_toolbar()
+        self.info = QLabel()
+        self.info.setMinimumWidth(1)
+        self.statusBar().addWidget(self.info, 1)
+        self.diagram.message.connect(self.info.setText)
+        self.problems = QPushButton(flat=True)
+        self.problems.clicked.connect(self._show_problems)
+        self.problems.hide()
+        self.statusBar().addPermanentWidget(self.problems)
+
+        self.setWindowTitle("SV Viewer")
+        self.crumbs.setText("Open a folder that contains SystemVerilog files")
+        self.resize(1460, 860)
+
+    def _build_toolbar(self):
+        bar = QToolBar(movable=False)
+        bar.setContextMenuPolicy(Qt.ContextMenuPolicy.PreventContextMenu)
+        self.addToolBar(bar)
+
+        def action(text, slot, *keys, tip=""):
+            a = QAction(text, self)
+            a.triggered.connect(lambda: slot())
+            a.setShortcuts([QKeySequence(k) for k in keys])
+            a.setToolTip(tip + (f" ({a.shortcut().toString(QKeySequence.SequenceFormat.NativeText)})"
+                                if keys else ""))
+            bar.addAction(a)
+            return a
+
+        action("Open folder", self.open_folder, QKeySequence.StandardKey.Open,
+               tip="Read every .sv and .v file below a folder")
+        action("Open files", self.open_files, "Ctrl+Shift+O",
+               tip="Read chosen source files or a .f file list")
+        self.reload_action = action("Reload", self.reload, "Ctrl+R", tip="Read the files again")
+        bar.addSeparator()
+        self.back_action = action("Back", self.back, "Ctrl+[", "Backspace",
+                                  tip="Previous diagram")
+        self.up_action = action("Up", self.up, "Ctrl+Up", tip="Enclosing module")
+        bar.addSeparator()
+        action("Fit", self.diagram.fit, "Ctrl+0", tip="Fit the diagram in the window")
+        action("Zoom in", lambda: self.diagram.zoom(1.25), "Ctrl+=", "Ctrl++", tip="Zoom in")
+        action("Zoom out", lambda: self.diagram.zoom(0.8), "Ctrl+-", tip="Zoom out")
+        bar.addSeparator()
+        self.clocks = QCheckBox("Clocks and resets", checked=True)
+        self.clocks.setToolTip("Draw nets whose name looks like a clock or a reset")
+        self.arrays = QCheckBox("Expand arrays")
+        self.arrays.setToolTip("Draw every instance of a generate loop or instance array")
+        for box in (self.clocks, self.arrays):
+            box.toggled.connect(lambda _: self.draw())
+            bar.addWidget(box)
+        self._update_actions()
+
+    # ---- loading
+    def open_folder(self):
+        start = str(Path(self.paths[0]).parent) if self.paths else ""
+        folder = QFileDialog.getExistingDirectory(self, "Open RTL folder", start)
+        if folder:
+            self.open([folder])
+
+    def open_files(self):
+        files, _ = QFileDialog.getOpenFileNames(self, "Open RTL files", "",
+                                                "SystemVerilog (*.sv *.v *.f)")
+        if files:
+            self.open(files)
+
+    def open(self, paths):
+        design = self._load(paths)
+        if design is None:
+            return False
+        self.paths, self.history = paths, []
+        self.source.clear()
+        # With one top module, start inside it.
+        only = design.tops[0] if len(design.tops) == 1 else None
+        self.here = only if only and only.has_submodules() else None
+        self._use(design)
+        return True
+
+    def reload(self):
+        design = self._load(self.paths)
+        if design is None:
+            return
+        # Stay in the same place, or in the closest enclosing module that still exists.
+        path, here = self.here.path if self.here else "", None
+        while path and here is None:
+            here = design.find(path)
+            path = path.rpartition(".")[0]
+        self.here = here
+        self.history = [m and design.find(m.path) for m in self.history]
+        self.source.clear()
+        self._use(design)
+
+    def _load(self, paths):
+        QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
+        try:
+            return model.load(paths, self.defines, self.incdirs)
+        except (model.LoadError, OSError, RuntimeError) as e:
+            error = str(e)
+        finally:
+            QApplication.restoreOverrideCursor()
+        QMessageBox.warning(self, "Could not open the design", error)
+        return None
+
+    def _use(self, design):
+        self.design = design
+        count, self.report = design.problems()
+        self.problems.setText(f"{count} problem{'s' * (count != 1)} in the source")
+        self.problems.setVisible(count > 0)
+        self.setWindowTitle(f"SV Viewer: {Path(self.paths[0]).name}")
+        self.draw()
+        self.info.setText(f"Read {len(design.files)} files")
+
+    def _show_problems(self):
+        dialog = QDialog(self, windowTitle="Problems reported by slang")
+        dialog.resize(900, 500)
+        text = QPlainTextEdit(self.report, readOnly=True)
+        text.setLineWrapMode(QPlainTextEdit.LineWrapMode.NoWrap)
+        text.setFont(self.source.editor.font())
+        QVBoxLayout(dialog).addWidget(text)
+        dialog.exec()
+
+    # ---- moving around
+    def click(self, box):
+        if box.kind == "hier":
+            self.go(box.target)
+        elif box.kind == "unresolved":
+            self.show_use(box)
+        else:
+            self.show_source(box)
+
+    def go(self, module):
+        self.history.append(self.here)
+        self.here = module
+        self.draw()
+
+    def back(self):
+        if self.history:
+            self.here = self.history.pop()
+            self.draw()
+
+    def up(self):
+        if self.here:
+            self.go(self._parent(self.here))
+
+    def _parent(self, module):
+        path = module.path
+        while "." in path:                   # generate blocks are path steps but not modules
+            path = path.rpartition(".")[0]
+            found = self.design.find(path)
+            if found:
+                return found
+        return None
+
+    def show_source(self, box):
+        file, line, _ = box.target.source()
+        self.source.show_file(file, line, html.escape(box.module))
+        self.diagram.select(box.id)
+
+    def show_use(self, box):
+        note = "no source found for " if box.kind == "unresolved" else "instance of "
+        self.source.show_file(*box.where, html.escape(note + box.module))
+        self.diagram.select(box.id)
+
+    # ---- drawing
+    def draw(self):
+        if self.design is None:
+            return
+        QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
+        try:
+            if self.here:
+                contents = self.here.contents(self.arrays.isChecked())
+            else:
+                contents = model.tops_contents(self.design)
+            self.diagram.show_contents(contents, self.clocks.isChecked())
+        finally:
+            QApplication.restoreOverrideCursor()
+        self.info.setText("")
+        self._update_crumbs()
+        self._update_actions()
+
+    def _update_crumbs(self):
+        steps = [("", "Top modules")]
+        here, trail = self.here, []
+        while here:
+            trail.append(here)
+            here = self._parent(here)
+        for m in reversed(trail):
+            shown = m.path[len(steps[-1][0]) + 1:] if steps[-1][0] else m.path
+            steps.append((m.path, f"{shown} ({m.module})"))
+        links = [f'<a href="{html.escape(p) or "/"}">{html.escape(t)}</a>' for p, t in steps[:-1]]
+        self.crumbs.setText(" &nbsp;›&nbsp; ".join(links + [f"<b>{html.escape(steps[-1][1])}</b>"]))
+
+    def _crumb_clicked(self, path):
+        self.go(None if path == "/" else self.design.find(path))
+
+    def _update_actions(self):
+        self.reload_action.setEnabled(self.design is not None)
+        self.back_action.setEnabled(bool(self.history))
+        self.up_action.setEnabled(self.here is not None)
+
+
+def main():
+    p = argparse.ArgumentParser(description="Browse a SystemVerilog codebase as block diagrams.")
+    p.add_argument("paths", nargs="*", help="folders, .sv/.v files or .f file lists")
+    p.add_argument("-D", dest="defines", action="append", default=[], metavar="NAME[=VALUE]")
+    p.add_argument("-I", dest="incdirs", action="append", default=[], metavar="DIR")
+    args = p.parse_args()
+    app = QApplication(sys.argv[:1])
+    window = Window(args.defines, args.incdirs)
+    window.show()
+    if args.paths:
+        window.open(args.paths)
+    code = app.exec()
+    # Leave without tearing down slang's object graph, which prints pages of leak warnings.
+    sys.stdout.flush()
+    os._exit(code)
+
+
+if __name__ == "__main__":
+    main()
