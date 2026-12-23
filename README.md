@@ -6,8 +6,8 @@ Browse a SystemVerilog codebase as block diagrams: modules are boxes, signals ar
     .venv/bin/python sv_viewer.py examples/soc          # a folder
     .venv/bin/python sv_viewer.py rtl.f -D SYNTHESIS    # a .f file list; -I adds an include folder
 
-## Using it
-
+## Usage
+![Project Screenshot](images/ex_top.png)
 | Box | Click |
 |---|---|
 | Blue: has submodules | opens it and shows them |
