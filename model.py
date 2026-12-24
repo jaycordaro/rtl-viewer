@@ -81,17 +81,7 @@ class Module:
 
     def source(self):
         """(file, first line, last line) of the module definition."""
-        d = self.symbol.definition
-        file, line = self.design.locate(d.location)
-        last = line
-        if d.syntax is not None:
-            first = self.design.locate(d.syntax.sourceRange.start)
-            end = self.design.locate(d.syntax.sourceRange.end)
-            if first[0] == file:
-                line = first[1]
-            if end[0] == file:
-                last = end[1]
-        return file, line, max(line, last)
+        return self.design.extent(self.symbol.definition)
 
     def files(self):
         """The module's file, after the files of the packages it needs."""
@@ -123,6 +113,29 @@ class Design:
         sm = self._sm
         loc = sm.getFullyExpandedLoc(loc)
         return str(sm.getFullPath(loc.buffer)), sm.getLineNumber(loc)
+
+    def position(self, loc):
+        """(file, line, column) where the text itself is, also for a macro argument."""
+        sm = self._sm
+        loc = sm.getFullyOriginalLoc(loc)
+        return str(sm.getFullPath(loc.buffer)), sm.getLineNumber(loc), sm.getColumnNumber(loc)
+
+    def definitions(self):
+        """All module and interface definitions."""
+        return [d for d in self._compilation.getDefinitions() if d.kind == K.Definition]
+
+    def extent(self, definition):
+        """(file, first line, last line) of a definition."""
+        file, line = self.locate(definition.location)
+        last = line
+        if definition.syntax is not None:
+            first = self.locate(definition.syntax.sourceRange.start)
+            end = self.locate(definition.syntax.sourceRange.end)
+            if first[0] == file:
+                line = first[1]
+            if end[0] == file:
+                last = end[1]
+        return file, line, max(line, last)
 
     def with_packages(self, file):
         """`file` preceded by the files of all packages it uses, directly or not."""

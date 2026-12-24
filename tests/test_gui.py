@@ -1,7 +1,9 @@
+import re
 from pathlib import Path
 
 import pytest
-from PyQt6.QtCore import Qt
+from PyQt6.QtCore import QPoint, Qt
+from PyQt6.QtGui import QTextCursor
 from PyQt6.QtTest import QTest
 from PyQt6.QtWidgets import QApplication
 
@@ -144,3 +146,78 @@ def test_interface_traced_from_inside(window):
     modules = {window.traces.list.topLevelItem(i).text(0)
                for i in range(window.traces.list.topLevelItemCount())}
     assert modules == {"soc_top.u_cpu.u_lsu", "soc_top.u_uart"}
+
+
+def word_pos(window, line, word, nth=0):
+    """Where a word is in the source pane, after scrolling there."""
+    editor = window.source.editor
+    block = editor.document().findBlockByNumber(line - 1)
+    at = [m.start() for m in re.finditer(rf"\b{word}\b", block.text())][nth]
+    cursor = QTextCursor(block)
+    cursor.setPosition(block.position() + at)
+    editor.setTextCursor(cursor)
+    editor.ensureCursorVisible()
+    QApplication.processEvents()
+    return editor.cursorRect(cursor).center() + QPoint(3, 0)
+
+
+def click_word(window, *where, modifier=Qt.KeyboardModifier.NoModifier):
+    QTest.mouseClick(window.source.editor.viewport(), Qt.MouseButton.LeftButton, modifier,
+                     word_pos(window, *where))
+    QApplication.processEvents()
+
+
+def selected(window):
+    return [i.box.name for i in window.diagram.boxes if i.selected]
+
+
+def test_click_source_highlights_in_diagram(window):
+    click(window, "u_cpu")
+    click(window, "u_alu")                              # shows cpu.sv
+    click_word(window, 28, "irq")                       # in fetch: a port, so a wire here
+    assert lit(window) == {"irq"} and selected(window) == ["u_fetch"]
+    click_word(window, 28, "pc")                        # in fetch only
+    assert lit(window) == set() and selected(window) == ["u_fetch"]
+    assert "not drawn" in window.info.text()
+    click_word(window, 12, "we")                        # the port of an instance
+    assert lit(window) == {"uop"} and selected(window) == ["u_regfile"]
+    click_word(window, 14, "u_alu")
+    assert selected(window) == ["u_alu"] and lit(window) == set()
+    assert window.here.path == "soc_top.u_cpu"
+
+
+def test_click_source_opens_the_right_diagram(window):
+    click(window, "RTL in this module")                 # soc_top.sv
+    click(window, "u_uart")
+    click_word(window, 10, "sync")
+    assert window.here.path == "soc_top" and lit(window) == {"sync"}
+    window.back()
+    assert window.here.path == "soc_top.u_uart"
+
+
+def test_source_menu_traces_a_leaf_signal(window):
+    click(window, "u_cpu")
+    click(window, "u_fetch")
+    pos = word_pos(window, 28, "pc")
+    actions = {a.text(): a for a in window.source.menu_at(pos).actions()}
+    actions["Trace drivers of pc"].trigger()
+    lines = [window.traces.list.topLevelItem(i).text(3)
+             for i in range(window.traces.list.topLevelItemCount())]
+    assert lines == ["cpu.sv:26", "cpu.sv:28"]
+
+
+def test_declaration(window):
+    click(window, "u_cpu")
+    click(window, "u_alu")
+    click_word(window, 64, "ALU_ADD", modifier=Qt.KeyboardModifier.ControlModifier)
+    assert Path(window.source.file).name == "soc_pkg.sv"
+    assert window.source.editor.textCursor().blockNumber() + 1 == 2
+
+
+def test_word_at_ignores_blank_space_and_comments(window):
+    click(window, "RTL in this module")
+    editor = window.source.editor
+    pos = word_pos(window, 10, "rxd")
+    assert editor.word_at(pos).text == "rxd"
+    assert editor.word_at(pos + QPoint(200, 0)) is None
+    assert editor.word_at(word_pos(window, 1, "UART")) is None

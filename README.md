@@ -21,6 +21,7 @@ have somewhere to go.
 - Click a wire to highlight it and list what it connects. Hover for a tooltip.
 - Right-click a box for its RTL or the place where it is instantiated.
 - Right-click a wire, a pin or a port to trace its drivers or loads. See below.
+- Click a signal or instance name in the source to highlight it in the diagram. See below.
 - With [asm2rtl](https://github.com/jaycordaro/asm2rtl) installed, right-click a box and choose
   "View as ASM + datapath" to open its state machine as a chart. See below.
 - Drag to pan; pinch or Cmd+scroll to zoom; Cmd+0 fits the diagram.
@@ -42,6 +43,16 @@ the signal highlighted in the diagram it belongs to. A single result opens at on
 - An index that is not constant counts as the whole signal.
 - Assignments by hierarchical reference from another module (`u_x.sig = 1`) are not found.
 - A list ends after about 2000 places.
+
+## From the source to the diagram
+
+- Click a signal, port or instance name to highlight it. The diagram that shows it opens if needed;
+  Back returns. A signal used only inside one module has no wire, so its box is selected instead.
+- Right-click a name for its declaration, drivers and loads. Cmd+click goes to the declaration. This
+  also works for signals inside a plain RTL module, which are in no diagram.
+- Code belongs to one instance: the one you opened it from, or else the nearest that uses the module.
+  The status bar names it. Code of a module that is not instantiated does nothing.
+- A struct field stands for the whole variable. Type, function and module names do nothing.
 
 ## View as ASM + datapath
 
@@ -66,4 +77,5 @@ plane tab from RTL.
 ## Code
 
 `model.py` reads the design with slang, `layout.py` places and routes, `diagram.py` and `source_view.py`
-are the two panes, `tracing.py` finds drivers and loads and `trace_view.py` lists them, `sv_viewer.py` is the window, `asm_link.py` starts asm2rtl. Tests: `python -m pytest tests` (needs pytest).
+are the two panes, `tracing.py` finds drivers and loads and `trace_view.py` lists them,
+`source_index.py` finds what a name in the source stands for, `sv_viewer.py` is the window, `asm_link.py` starts asm2rtl. Tests: `python -m pytest tests` (needs pytest).

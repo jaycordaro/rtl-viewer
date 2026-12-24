@@ -315,17 +315,20 @@ class Diagram(QGraphicsView):
             item.selected = item.box.id == box_id
             item.update()
 
-    def reveal(self, signal, box_path):
-        """Highlight a signal, given by its full path, and the box of an instance."""
+    def reveal(self, signals, box_path):
+        """Highlight signals, given by their full paths, and the box of an instance.
+
+        Returns whether any of the signals is drawn."""
         box = next((i.box for i in self.boxes if box_path in i.box.paths), None)
         self.select(box.id if box else None)
         keys = {k for k, n in self.nets.items() for s in n.symbols
-                if signal == s.hierarchicalPath
+                for signal in signals if signal == s.hierarchicalPath
                 or signal.startswith((s.hierarchicalPath + ".", s.hierarchicalPath + "["))}
         if box:                                   # a port of the box
-            keys |= {k for p in box.pins if signal == f"{box_path}.{p.name}" for k in p.nets}
+            keys |= {k for p in box.pins if f"{box_path}.{p.name}" in signals for k in p.nets}
         for w in self.wires:
             w.light(w.net.key in keys)
+        return any(w.lit for w in self.wires)
 
     def light(self, wire):
         for w in self.wires:

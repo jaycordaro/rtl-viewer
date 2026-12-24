@@ -1,11 +1,12 @@
 """The right pane: a read-only RTL file with line numbers and SystemVerilog colouring."""
 import re
+from dataclasses import dataclass
 from pathlib import Path
 
-from PyQt6.QtCore import QRect, QSize, Qt
+from PyQt6.QtCore import QRect, QSize, Qt, pyqtSignal
 from PyQt6.QtGui import (QFont, QFontDatabase, QKeySequence, QPainter, QShortcut,
                          QSyntaxHighlighter, QTextCharFormat, QTextCursor, QTextFormat)
-from PyQt6.QtWidgets import (QHBoxLayout, QLabel, QLineEdit, QPlainTextEdit, QTextEdit,
+from PyQt6.QtWidgets import (QHBoxLayout, QLabel, QLineEdit, QMenu, QPlainTextEdit, QTextEdit,
                              QVBoxLayout, QWidget)
 
 _KEYWORDS = """alias always always_comb always_ff always_latch and assert assign assume automatic
@@ -27,6 +28,16 @@ _TOKENS = re.compile(
     r"|(?P<number>\b\d[\d_]*\s*'[sS]?[bodhBODH]\s*[\da-fA-FxXzZ_?]+|'[sS]?[bodhBODH][\da-fA-FxXzZ_?]+"
     r"|'[01xXzZ]\b|\b\d[\d_.]*(?:[munpf]?s)?\b)"
     r"|(?P<keyword>\b(?:" + "|".join(_KEYWORDS) + r")\b)|\w+")
+
+
+@dataclass
+class Word:
+    """An identifier in the shown file."""
+    text: str
+    line: int
+    column: int              # in UTF-8 bytes from 1, as slang counts
+    member: bool             # follows a dot
+    start: int               # position in the Qt document
 
 
 class _Highlighter(QSyntaxHighlighter):
@@ -81,7 +92,12 @@ class _Numbers(QWidget):
         self.editor.paint_numbers(event)
 
 
+_WORD = re.compile(r"[A-Za-z_][\w$]*")
+
+
 class _Editor(QPlainTextEdit):
+    word_clicked = pyqtSignal(object, bool)      # Word, whether Cmd (Ctrl) was down
+
     def __init__(self, colors):
         super().__init__()
         self.colors = colors
@@ -97,6 +113,37 @@ class _Editor(QPlainTextEdit):
         self.blockCountChanged.connect(self._resize_margin)
         self.updateRequest.connect(self._scrolled)
         self._resize_margin()
+
+    def word_at(self, pos):
+        """The Word under a point of the viewport, or None."""
+        cursor = self.cursorForPosition(pos)
+        block, x = cursor.block(), pos.x()
+        text = block.text()
+        if not self.blockBoundingGeometry(block).translated(self.contentOffset()).contains(
+                self.blockBoundingGeometry(block).left(), pos.y()):
+            return None                          # below the last line
+        # Qt counts UTF-16 units.
+        at = len(text.encode("utf-16-le")[:2 * cursor.positionInBlock()].decode("utf-16-le",
+                                                                                "ignore"))
+        for m in _WORD.finditer(text):
+            if m.start() <= at <= m.end():
+                if at == m.end() and x > self.cursorRect(cursor).left() + 2:
+                    continue                     # to the right of the word
+                before = text[:m.start()]
+                if "//" in before or before.rstrip().endswith("`"):
+                    return None
+                start = block.position() + len(before.encode("utf-16-le")) // 2
+                return Word(m.group(), block.blockNumber() + 1, len(before.encode()) + 1,
+                            before.rstrip().endswith("."), start)
+        return None
+
+    def mouseReleaseEvent(self, event):
+        super().mouseReleaseEvent(event)
+        if event.button() == Qt.MouseButton.LeftButton and not self.textCursor().hasSelection():
+            word = self.word_at(event.position().toPoint())
+            if word:
+                self.word_clicked.emit(
+                    word, bool(event.modifiers() & Qt.KeyboardModifier.ControlModifier))
 
     def number_width(self):
         digits = max(3, len(str(self.blockCount())))
@@ -132,10 +179,13 @@ class _Editor(QPlainTextEdit):
 
 
 class SourceView(QWidget):
+    word_clicked = pyqtSignal(object, bool)      # Word, whether Cmd (Ctrl) was down
+
     def __init__(self, colors):
         super().__init__()
         self.colors = colors
-        self.file = None
+        self.file = self.module = None
+        self.fill_menu = lambda menu, word: None     # set by the window; adds entries for a Word
         self.title = QLabel()
         self.title.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         self.title.setMinimumWidth(1)
@@ -144,6 +194,10 @@ class SourceView(QWidget):
         self.find.setClearButtonEnabled(True)
         self.find.returnPressed.connect(self._find_next)
         self.editor = _Editor(colors)
+        self.editor.word_clicked.connect(self.word_clicked)
+        self.editor.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        self.editor.customContextMenuRequested.connect(
+            lambda pos: self.menu_at(pos).exec(self.editor.mapToGlobal(pos)))
         self.highlighter = _Highlighter(self.editor.document(), colors)
         bar = QHBoxLayout()
         bar.setContentsMargins(10, 6, 10, 6)
@@ -158,14 +212,40 @@ class SourceView(QWidget):
         self.clear()
 
     def clear(self):
-        self.file = None
+        self.file = self.module = None
         self.editor.setPlainText("")
         self.editor.setExtraSelections([])
         self.title.setText("Click an RTL module to see its source")
         self.title.setToolTip("")
 
-    def show_file(self, file, line, title):
-        """Show a whole file, scrolled to `line`, with that line marked."""
+    def menu_at(self, pos):
+        menu = self.editor.createStandardContextMenu(pos)
+        word = self.editor.word_at(pos)
+        if word and self.file:
+            own = QMenu()
+            self.fill_menu(own, word)
+            first = menu.actions()[0]
+            for a in own.actions():
+                a.setParent(menu)
+                menu.insertAction(first, a)
+            if own.actions():
+                menu.insertSeparator(first)
+        return menu
+
+    def mark_word(self, word):
+        """Mark a Word, besides the marked line."""
+        mark = QTextEdit.ExtraSelection()
+        mark.cursor = QTextCursor(self.editor.document())
+        mark.cursor.setPosition(word.start)
+        mark.cursor.setPosition(word.start + len(word.text), QTextCursor.MoveMode.KeepAnchor)
+        mark.format.setForeground(self.colors["hot"])
+        mark.format.setFontUnderline(True)
+        self.editor.setExtraSelections(self.editor.extraSelections()[:1] + [mark])
+
+    def show_file(self, file, line, title, module=None):
+        """Show a whole file, scrolled to `line`, with that line marked.
+
+        `module`: the instance the line belongs to, if any."""
         if file != self.file:
             try:
                 text = Path(file).read_text(encoding="utf-8", errors="replace")
@@ -175,6 +255,7 @@ class SourceView(QWidget):
                 return
             self.file = file
             self.editor.setPlainText(text)
+        self.module = module or self.module
         self.title.setText(f"<b>{title}</b> &nbsp; {Path(file).name}:{line}")
         self.title.setToolTip(file)
         block = self.editor.document().findBlockByNumber(line - 1)

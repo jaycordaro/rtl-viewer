@@ -20,6 +20,7 @@ import model
 import theme
 import tracing
 from diagram import Diagram
+from source_index import SourceIndex
 from source_view import SourceView
 from trace_view import TraceView
 
@@ -47,6 +48,8 @@ class Window(QMainWindow):
         column.addWidget(self.diagram, 1)
         split = QSplitter()
         split.addWidget(left)
+        self.source.word_clicked.connect(self.click_word)
+        self.source.fill_menu = self._word_menu
         self.traces = TraceView(self.source.editor.font())
         self.traces.chosen.connect(self.show_hit)
         right = QSplitter(Qt.Orientation.Vertical)
@@ -169,6 +172,7 @@ class Window(QMainWindow):
 
     def _use(self, design):
         self.design, self.tracer = design, tracing.Tracer(design)
+        self.index = SourceIndex(design)
         self.traces.clear()              # its rows refer to the old design
         count, self.report = design.problems()
         self.problems.setText(f"{count} problem{'s' * (count != 1)} in the source")
@@ -220,12 +224,12 @@ class Window(QMainWindow):
 
     def show_source(self, box):
         file, line, _ = box.target.source()
-        self.source.show_file(file, line, html.escape(box.module))
+        self.source.show_file(file, line, html.escape(box.module), box.target)
         self.diagram.select(box.id)
 
     def show_use(self, box):
         note = "no source found for " if box.kind == "unresolved" else "instance of "
-        self.source.show_file(*box.where, html.escape(note + box.module))
+        self.source.show_file(*box.where, html.escape(note + box.module), self.here)
         self.diagram.select(box.id)
 
     def trace(self, name, symbols, direction):
@@ -239,18 +243,80 @@ class Window(QMainWindow):
 
     def show_hit(self, hit):
         """Show one place found by a trace: its line, and the diagram it belongs to."""
-        module, box = hit.module, hit.box
+        module = hit.module
+        self._reveal(module, [hit.signal], hit.box)
+        self.source.show_file(*hit.where, html.escape(module.module), module)
+        self.info.setText(f"{html.escape(hit.kind)} in {html.escape(module.path)}")
+
+    def _reveal(self, module, signals, box=None):
+        """Open the diagram that shows a module's signals and highlight them there.
+
+        `box`: path of an instance in the module to select. Returns whether a signal is drawn."""
         if box:
-            here = module                    # a port connection: its instance is in there
+            here = module
         elif module.symbol.isInterface or not module.has_submodules():
             here, box = self._parent(module), module.path
         else:
-            here, box = module, None
+            here = module
         if (here and here.path) != (self.here and self.here.path):
             self.go(here)
-        self.diagram.reveal(hit.signal, box)
-        self.source.show_file(*hit.where, html.escape(module.module))
-        self.info.setText(f"{html.escape(hit.kind)} in {html.escape(module.path)}")
+        return self.diagram.reveal(signals, box)
+
+    # ---- from the source to the diagram
+    def _name(self, word):
+        """What a Word in the source stands for, or None."""
+        if self.design is None or self.source.file is None:
+            return None
+        module = self.index.module_at(self.source.file, word.line, self.source.module)
+        if module is None:
+            return None
+        return self.index.name_at(module, self.source.file, word.line, word.column, word.text,
+                                  word.member)
+
+    def click_word(self, word, to_declaration=False):
+        """Highlight the signal or instance in the diagram, or go to its declaration."""
+        name = self._name(word)
+        if name is None:
+            return
+        if to_declaration:
+            self.show_declaration(name)
+            return
+        self.source.mark_word(word)
+        self.source.module = name.module
+        where = f"in {html.escape(name.module.path)}"
+        text = f"<b>{html.escape(name.text)}</b>"
+        if name.box and not name.symbols:
+            self._reveal(name.module, [], name.box)
+            self.info.setText(f"{text}: instance {where}")
+        elif name.symbols:
+            # A variable of a block can have the path of a module signal, but is not that signal.
+            paths = [s.hierarchicalPath for s in name.symbols
+                     if not s.parentScope.isProceduralContext]
+            drawn = self._reveal(name.module, paths, name.box)
+            if not drawn and not name.box and self.here and self.here.path == name.module.path:
+                self.diagram.select(model.LOGIC)
+            self.info.setText(f"{text}: signal {where}" + (
+                "" if drawn else ", not drawn as a wire in this diagram"))
+        else:
+            value = getattr(name.declared, "value", None)
+            self.info.setText(f"{text}: constant {html.escape(str(value))} {where}")
+
+    def show_declaration(self, name):
+        file, line = self.design.locate(name.declared.location)
+        self.source.show_file(file, line, "declaration of " + html.escape(name.declared.name),
+                              name.module)
+
+    def _word_menu(self, menu, word):
+        name = self._name(word)
+        if name is None:
+            return
+        if name.declared is not None:
+            menu.addAction(f"Go to declaration of {word.text}", lambda: self.show_declaration(name))
+        if name.symbols:
+            full = f"{name.module.name}.{name.text}"
+            for direction in (tracing.DRIVERS, tracing.LOADS):
+                menu.addAction(f"Trace {direction} of {name.text}",
+                               lambda d=direction: self.trace(full, name.symbols, d))
 
     def show_asm(self, box):
         """Open the module as a chart in asm2rtl, after checking that it can be converted."""
