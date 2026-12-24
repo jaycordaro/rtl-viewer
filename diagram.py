@@ -46,18 +46,21 @@ class BoxItem(QGraphicsItem):
         b, e = self.box, html.escape
         what = {"hier": "Click to open its submodules", "rtl": "Click to show its RTL",
                 "logic": "The always and assign code between the submodules. Click to show it",
-                "unresolved": "No source found for this module. Click to show where it is used"}
+                "unresolved": "No source found for this module. Click to show where it is used",
+                "reg": "Click to show its code", "gate": "Click to show its code"}
+        if b.kind in ("reg", "gate") and not b.where:
+            what[b.kind] = "Made by Yosys when it simplified the logic; no line in the source"
         lines = [f"<b>{e(b.name)}</b> : {e(b.module)}"]
         if b.count > 1:
             lines.append(f"{b.count} identical instances")
         if b.params:
             lines.append(e(b.params))
         lines += [f".{e(p.name)}({e(_short(p.text, 60))})" for p in b.pins
-                  if b.kind != "logic" and not p.nets]
+                  if b.kind not in ("logic", "reg", "gate") and not p.nets]
         return "<br>".join(lines + [f"<i>{what[b.kind]}</i>"])
 
     def boundingRect(self):
-        return QRectF(-3, -3, self.node.width + 12, self.node.height + 12)
+        return QRectF(-10, -3, self.node.width + 20, self.node.height + 12)
 
     def shape(self):
         path = QPainterPath()
@@ -113,6 +116,10 @@ class BoxItem(QGraphicsItem):
                 p.setPen(c["text"] if pin.nets else c["dim"])
                 p.drawText(QRectF(PAD, y, w - 2 * PAD, ROW), align, _short(pin.name, 32))
                 p.setPen(QPen(edge, 1))
+                if pin.low:                       # the usual circle for an active low pin
+                    p.setBrush(c["canvas"])
+                    p.drawEllipse(QPointF(-4 if side == "left" else w + 4, y + ROW / 2), 4, 4)
+                    continue
                 p.setBrush(edge if pin.nets else c["canvas"])
                 p.drawEllipse(QPointF(0 if side == "left" else w, y + ROW / 2), 2.2, 2.2)
 
@@ -221,6 +228,8 @@ class Diagram(QGraphicsView):
     use_wanted = pyqtSignal(object)           # Box, from the context menu
     asm_wanted = pyqtSignal(object)           # Box, from the context menu
     trace_wanted = pyqtSignal(str, object, str)     # name, slang symbols, DRIVERS or LOADS
+    schematic_wanted = pyqtSignal(object)     # Box, from the context menu
+    logic_wanted = pyqtSignal(object)         # Net, from the context menu
     message = pyqtSignal(str)
 
     def __init__(self, colors):
@@ -245,7 +254,7 @@ class Diagram(QGraphicsView):
         fonts = self.fonts
 
         def net_of(key):
-            return key if clocks or not nets[key].is_clock_reset else None
+            return key if clocks or key is None or not nets[key].is_clock_reset else None
 
         def rows(pins):
             return [(p, net_of(k)) for p in pins for k in (p.nets or [None])
@@ -301,7 +310,7 @@ class Diagram(QGraphicsView):
                 item = PortItem(thing, node, self.colors, fonts)
             scene.addItem(item)
         if not items:
-            scene.addText("Nothing to draw here").setDefaultTextColor(self.colors["dim"])
+            scene.addText(contents.note).setDefaultTextColor(self.colors["dim"])
         old = self.scene()
         self.setScene(scene)
         old.deleteLater()
@@ -321,14 +330,23 @@ class Diagram(QGraphicsView):
         Returns whether any of the signals is drawn."""
         box = next((i.box for i in self.boxes if box_path in i.box.paths), None)
         self.select(box.id if box else None)
-        keys = {k for k, n in self.nets.items() for s in n.symbols
-                for signal in signals if signal == s.hierarchicalPath
-                or signal.startswith((s.hierarchicalPath + ".", s.hierarchicalPath + "["))}
+        holders = [i for i in self.boxes          # registers and memories, in a schematic
+                   if i.box.kind == "reg" and any(s in signals for s in i.box.paths)]
+        for item in holders:
+            item.selected = True
+        keys = {k for k, n in self.nets.items()
+                for path in [s.hierarchicalPath for s in n.symbols] + n.paths
+                for signal in signals if signal == path
+                or signal.startswith((path + ".", path + "["))}
         if box:                                   # a port of the box
             keys |= {k for p in box.pins if f"{box_path}.{p.name}" in signals for k in p.nets}
         for w in self.wires:
             w.light(w.net.key in keys)
-        return any(w.lit for w in self.wires)
+        return bool(holders) or any(w.lit for w in self.wires)
+
+    def light_nets(self, keys):
+        for w in self.wires:
+            w.light(w.net.key in keys)
 
     def light(self, wire):
         for w in self.wires:
@@ -402,10 +420,12 @@ class Diagram(QGraphicsView):
         if box:
             return self.menu_for(box.box, box.pin_at(box.mapFromScene(self.mapToScene(pos))))
         if port:
-            return self._trace_menu(QMenu(self), *self._nets_target(port.pin.nets))
+            menu = self._trace_menu(QMenu(self), *self._nets_target(port.pin.nets))
+            return self._logic_menu(menu, port.pin.nets)
         if wire:
             self.light(wire)
-            return self._trace_menu(QMenu(self), *self._nets_target([wire.net.key]))
+            menu = self._trace_menu(QMenu(self), *self._nets_target([wire.net.key]))
+            return self._logic_menu(menu, [wire.net.key])
         return None
 
     def _nets_target(self, keys):
@@ -429,17 +449,31 @@ class Diagram(QGraphicsView):
                                self.trace_wanted.emit(name, symbols, d))
         return menu
 
+    def _logic_menu(self, menu, keys):
+        if len(keys) == 1:
+            net = self.nets[keys[0]]
+            shown = _short(net.name or "this wire", 40).replace("&", "&&")
+            menu.addAction(f"Show the logic around {shown}", lambda: self.logic_wanted.emit(net))
+        return menu
+
     def menu_for(self, box, row=None):
         """`row`: the (Pin, net key) under the mouse, if any."""
         menu = QMenu(self)
         if row:
             self._trace_menu(menu, *self._pin_target(box, *row))
-            if menu.actions():
-                menu.addSeparator()
+        keys = [row[1]] if row and row[1] else []
+        if not keys and box.kind in ("reg", "gate"):
+            keys = [k for p in box.pins if p.dir == "out" for k in p.nets]
+        self._logic_menu(menu, keys)
+        if menu.actions():
+            menu.addSeparator()
         if box.target:
             menu.addAction("Show RTL", lambda: self.source_wanted.emit(box))
+            menu.addAction("Show schematic", lambda: self.schematic_wanted.emit(box))
         if box.where:
-            menu.addAction("Show where it is instantiated", lambda: self.use_wanted.emit(box))
+            cell = box.kind in ("reg", "gate")
+            menu.addAction("Show its code" if cell else "Show where it is instantiated",
+                           lambda: self.use_wanted.emit(box))
         if box.target and self.can_show_asm():
             menu.addSeparator()
             menu.addAction("View as ASM + datapath", lambda: self.asm_wanted.emit(box))

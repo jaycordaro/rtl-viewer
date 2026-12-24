@@ -17,6 +17,10 @@ _DARK = dict(
     directive="#6cc7dc", editor="#1b1d23", band="#40381c")
 
 
+for _c in (_LIGHT, _DARK):        # the parts of a schematic
+    _c.update(reg=_c["rtl"], reg_edge=_c["rtl_edge"], gate=_c["logic"], gate_edge=_c["logic_edge"])
+
+
 def colors(palette):
     dark = palette.color(QPalette.ColorRole.Window).lightness() < 128
     return {k: QColor(v) for k, v in (_DARK if dark else _LIGHT).items()}

@@ -67,6 +67,14 @@ class SourceIndex:
         return None
 
     # ---- which symbol
+    def signals(self, module, name):
+        """The slang symbols of a signal, given by its path inside the module."""
+        try:
+            found = self._name(module, module.symbol.body.lookupName(name))
+        except RuntimeError:                     # not a name slang can read
+            return []
+        return found.symbols if found else []
+
     def name_at(self, module, file, line, column, word, member=False):
         """The Name for a word at a place in the module's source, or None.
 

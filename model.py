@@ -34,12 +34,13 @@ class Pin:
     width: str = ""          # "[7:0]", a type name, or "" for one bit
     nets: list = field(default_factory=list)     # net keys; several for a concatenation
     text: str = ""           # the connected expression as written
+    low: bool = False        # active low, or clocked by the falling edge
 
 
 @dataclass
 class Box:
     id: str
-    kind: str                # "hier", "rtl", "unresolved" or "logic"
+    kind: str                # "hier", "rtl", "unresolved", "logic"; "reg", "gate" in a schematic
     name: str                # instance name
     module: str              # module name
     pins: list
@@ -56,6 +57,7 @@ class Net:
     name: str
     width: str = ""
     symbols: list = field(default_factory=list)  # slang symbols drawn as this net, for tracing.py
+    paths: list = field(default_factory=list)    # other signals that share bits with this net
 
     @property
     def is_clock_reset(self):
@@ -67,6 +69,7 @@ class Contents:
     boxes: list
     ports: list              # Pin per boundary port, dir as declared on the module
     nets: dict               # key -> Net
+    note: str = "Nothing to draw here"           # shown if there is nothing
 
 
 class Module:
@@ -119,6 +122,11 @@ class Design:
         sm = self._sm
         loc = sm.getFullyOriginalLoc(loc)
         return str(sm.getFullPath(loc.buffer)), sm.getLineNumber(loc), sm.getColumnNumber(loc)
+
+    @property
+    def single_unit(self):
+        """Whether all files were read as one compilation unit."""
+        return len(self._keep[1]) == 1 and len(self.files) > 1
 
     def definitions(self):
         """All module and interface definitions."""

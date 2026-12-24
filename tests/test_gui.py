@@ -71,6 +71,14 @@ def test_options(window):
     assert "g_sync[3].u_ff" in names(window)
 
 
+def test_hide_clocks_with_an_open_port(window, tmp_path):
+    (tmp_path / "t.sv").write_text("""module sub(input logic clk, a, output logic y, z); endmodule
+        module t(input logic clk, a, output logic y); sub u(.clk, .a, .y, .z()); endmodule""")
+    window.open([str(tmp_path)])
+    window.clocks.setChecked(False)
+    assert {w.net.name for w in window.diagram.wires} == {"a", "y"}
+
+
 def test_missing_module_shows_its_use(window, tmp_path):
     (tmp_path / "t.sv").write_text("module t(input logic c);\n\n  ghost u (.c);\nendmodule\n")
     window.open([str(tmp_path)])
