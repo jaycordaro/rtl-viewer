@@ -20,12 +20,28 @@ have somewhere to go.
 
 - Click a wire to highlight it and list what it connects. Hover for a tooltip.
 - Right-click a box for its RTL or the place where it is instantiated.
+- Right-click a wire, a pin or a port to trace its drivers or loads. See below.
 - With [asm2rtl](https://github.com/jaycordaro/asm2rtl) installed, right-click a box and choose
   "View as ASM + datapath" to open its state machine as a chart. See below.
 - Drag to pan; pinch or Cmd+scroll to zoom; Cmd+0 fits the diagram.
 - Cmd+[ goes back, Cmd+Up goes to the enclosing module, Cmd+R reads the files again.
 - Identical instances from a generate loop or instance array share one box. "Expand arrays" splits them.
 - An interface is drawn as one thick wire.
+
+## Trace drivers and loads
+
+A trace follows the signal through ports, up and down the hierarchy, to the code that assigns it
+(drivers) or reads it (loads). The places are listed below the source. Click one to see its line, with
+the signal highlighted in the diagram it belongs to. A single result opens at once; Back returns.
+
+- Tracing a pin follows only the bits connected to it: a pin on `sync[4]` leads to the driver of bit 4.
+  Tracing a wire covers the whole signal.
+- A trace stops at the first `assign` or `always`, or at an expression in a port connection such as
+  `.d(~q)`. It does not go on to the signals used there.
+- Loads are searched from the traced point onwards, not on other branches of the same net.
+- An index that is not constant counts as the whole signal.
+- Assignments by hierarchical reference from another module (`u_x.sig = 1`) are not found.
+- A list ends after about 2000 places.
 
 ## View as ASM + datapath
 
@@ -50,4 +66,4 @@ plane tab from RTL.
 ## Code
 
 `model.py` reads the design with slang, `layout.py` places and routes, `diagram.py` and `source_view.py`
-are the two panes, `sv_viewer.py` is the window, `asm_link.py` starts asm2rtl. Tests: `python -m pytest tests` (needs pytest).
+are the two panes, `tracing.py` finds drivers and loads and `trace_view.py` lists them, `sv_viewer.py` is the window, `asm_link.py` starts asm2rtl. Tests: `python -m pytest tests` (needs pytest).

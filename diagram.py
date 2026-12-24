@@ -7,6 +7,7 @@ from PyQt6.QtGui import (QFont, QFontMetricsF, QPainter, QPainterPath, QPainterP
 from PyQt6.QtWidgets import QGraphicsItem, QGraphicsScene, QGraphicsView, QMenu
 
 from layout import HEAD, ROW, Node, layout
+from tracing import DRIVERS, LOADS, port_symbol
 
 PAD = 9
 
@@ -62,6 +63,12 @@ class BoxItem(QGraphicsItem):
         path = QPainterPath()
         path.addRect(QRectF(0, 0, self.node.width, self.node.height))
         return path
+
+    def pin_at(self, pos):
+        """(Pin, net key) of the row at a point inside the box, or None."""
+        side = self.node.left if pos.x() < self.node.width / 2 else self.node.right
+        row = int(pos.y() // ROW) - HEAD
+        return side[row] if 0 <= row < len(side) else None
 
     def hoverEnterEvent(self, _):
         self.hover = True
@@ -213,6 +220,7 @@ class Diagram(QGraphicsView):
     source_wanted = pyqtSignal(object)        # Box, from the context menu
     use_wanted = pyqtSignal(object)           # Box, from the context menu
     asm_wanted = pyqtSignal(object)           # Box, from the context menu
+    trace_wanted = pyqtSignal(str, object, str)     # name, slang symbols, DRIVERS or LOADS
     message = pyqtSignal(str)
 
     def __init__(self, colors):
@@ -225,7 +233,7 @@ class Diagram(QGraphicsView):
         self.setDragMode(QGraphicsView.DragMode.ScrollHandDrag)
         self.setTransformationAnchor(QGraphicsView.ViewportAnchor.AnchorUnderMouse)
         self.setRenderHint(QPainter.RenderHint.TextAntialiasing)
-        self.boxes, self.wires = [], []
+        self.boxes, self.wires, self.nets = [], [], {}
         self.can_show_asm = lambda: False         # set by the window
         self._press = None
         self._fitted = True
@@ -233,7 +241,7 @@ class Diagram(QGraphicsView):
     # ---- building
     def show_contents(self, contents, clocks=True):
         """Draw one module's contents. Without `clocks`, clock and reset nets are left out."""
-        nets = contents.nets
+        nets = self.nets = contents.nets
         fonts = self.fonts
 
         def net_of(key):
@@ -307,6 +315,18 @@ class Diagram(QGraphicsView):
             item.selected = item.box.id == box_id
             item.update()
 
+    def reveal(self, signal, box_path):
+        """Highlight a signal, given by its full path, and the box of an instance."""
+        box = next((i.box for i in self.boxes if box_path in i.box.paths), None)
+        self.select(box.id if box else None)
+        keys = {k for k, n in self.nets.items() for s in n.symbols
+                if signal == s.hierarchicalPath
+                or signal.startswith((s.hierarchicalPath + ".", s.hierarchicalPath + "["))}
+        if box:                                   # a port of the box
+            keys |= {k for p in box.pins if signal == f"{box_path}.{p.name}" for k in p.nets}
+        for w in self.wires:
+            w.light(w.net.key in keys)
+
     def light(self, wire):
         for w in self.wires:
             w.light(w is wire)
@@ -369,12 +389,50 @@ class Diagram(QGraphicsView):
             self.light(self._item(pos, WireItem))
 
     def contextMenuEvent(self, event):
-        item = self._item(event.pos(), BoxItem)
-        if item:
-            self.menu_for(item.box).exec(event.globalPos())
+        menu = self.menu_at(event.pos())
+        if menu:
+            menu.exec(event.globalPos())
 
-    def menu_for(self, box):
+    def menu_at(self, pos):
+        box, port = self._item(pos, BoxItem), self._item(pos, PortItem)
+        wire = self._item(pos, WireItem)
+        if box:
+            return self.menu_for(box.box, box.pin_at(box.mapFromScene(self.mapToScene(pos))))
+        if port:
+            return self._trace_menu(QMenu(self), *self._nets_target(port.pin.nets))
+        if wire:
+            self.light(wire)
+            return self._trace_menu(QMenu(self), *self._nets_target([wire.net.key]))
+        return None
+
+    def _nets_target(self, keys):
+        """(name, symbols) to trace for some nets."""
+        return ", ".join(self.nets[k].name for k in keys), \
+            [s for k in keys for s in self.nets[k].symbols]
+
+    def _pin_target(self, box, pin, key):
+        # From inside the instance, so that only the bits connected to this pin are followed.
+        if box.target and box.kind != "logic" and box.count == 1:
+            symbol = port_symbol(box.target, pin.name)
+            if symbol is not None:
+                return f"{box.name}.{pin.name}", [symbol]
+        return self._nets_target([key] if key else [])
+
+    def _trace_menu(self, menu, name, symbols):
+        if symbols:
+            shown = _short(name, 40).replace("&", "&&")
+            for text, direction in (("Trace drivers of ", DRIVERS), ("Trace loads of ", LOADS)):
+                menu.addAction(text + shown, lambda d=direction:
+                               self.trace_wanted.emit(name, symbols, d))
+        return menu
+
+    def menu_for(self, box, row=None):
+        """`row`: the (Pin, net key) under the mouse, if any."""
         menu = QMenu(self)
+        if row:
+            self._trace_menu(menu, *self._pin_target(box, *row))
+            if menu.actions():
+                menu.addSeparator()
         if box.target:
             menu.addAction("Show RTL", lambda: self.source_wanted.emit(box))
         if box.where:

@@ -18,8 +18,10 @@ from PyQt6.QtWidgets import (QApplication, QCheckBox, QDialog, QFileDialog, QLab
 import asm_link
 import model
 import theme
+import tracing
 from diagram import Diagram
 from source_view import SourceView
+from trace_view import TraceView
 
 
 class Window(QMainWindow):
@@ -45,7 +47,14 @@ class Window(QMainWindow):
         column.addWidget(self.diagram, 1)
         split = QSplitter()
         split.addWidget(left)
-        split.addWidget(self.source)
+        self.traces = TraceView(self.source.editor.font())
+        self.traces.chosen.connect(self.show_hit)
+        right = QSplitter(Qt.Orientation.Vertical)
+        right.addWidget(self.source)
+        right.addWidget(self.traces)
+        right.setStretchFactor(0, 3)
+        right.setStretchFactor(1, 2)
+        split.addWidget(right)
         split.setStretchFactor(0, 3)
         split.setStretchFactor(1, 2)
         split.setSizes([900, 560])
@@ -55,6 +64,7 @@ class Window(QMainWindow):
         self.diagram.source_wanted.connect(self.show_source)
         self.diagram.use_wanted.connect(self.show_use)
         self.diagram.asm_wanted.connect(self.show_asm)
+        self.diagram.trace_wanted.connect(self.trace)
         self.diagram.can_show_asm = lambda: asm_link.find() is not None
         self._build_toolbar()
         self.info = QLabel()
@@ -158,7 +168,8 @@ class Window(QMainWindow):
         return None
 
     def _use(self, design):
-        self.design = design
+        self.design, self.tracer = design, tracing.Tracer(design)
+        self.traces.clear()              # its rows refer to the old design
         count, self.report = design.problems()
         self.problems.setText(f"{count} problem{'s' * (count != 1)} in the source")
         self.problems.setVisible(count > 0)
@@ -216,6 +227,30 @@ class Window(QMainWindow):
         note = "no source found for " if box.kind == "unresolved" else "instance of "
         self.source.show_file(*box.where, html.escape(note + box.module))
         self.diagram.select(box.id)
+
+    def trace(self, name, symbols, direction):
+        """List what drives or reads a signal; go there at once if it is a single place."""
+        QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
+        try:
+            result = self.tracer.trace(symbols, direction)
+        finally:
+            QApplication.restoreOverrideCursor()
+        self.traces.show_result(name, direction, result)
+
+    def show_hit(self, hit):
+        """Show one place found by a trace: its line, and the diagram it belongs to."""
+        module, box = hit.module, hit.box
+        if box:
+            here = module                    # a port connection: its instance is in there
+        elif module.symbol.isInterface or not module.has_submodules():
+            here, box = self._parent(module), module.path
+        else:
+            here, box = module, None
+        if (here and here.path) != (self.here and self.here.path):
+            self.go(here)
+        self.diagram.reveal(hit.signal, box)
+        self.source.show_file(*hit.where, html.escape(module.module))
+        self.info.setText(f"{html.escape(hit.kind)} in {html.escape(module.path)}")
 
     def show_asm(self, box):
         """Open the module as a chart in asm2rtl, after checking that it can be converted."""
