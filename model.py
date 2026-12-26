@@ -47,6 +47,7 @@ class Box:
     count: int = 1           # instances drawn as this one box
     target: object = None    # Module to open or show
     where: tuple = None      # (file, line) of the instantiation
+    paths: list = field(default_factory=list)    # hierarchical paths of the instances
 
 
 @dataclass
@@ -54,6 +55,7 @@ class Net:
     key: str
     name: str
     width: str = ""
+    symbols: list = field(default_factory=list)  # slang symbols drawn as this net, for tracing.py
 
     @property
     def is_clock_reset(self):
@@ -175,7 +177,7 @@ def tops_contents(design):
     for m in design.tops:
         pins = [Pin(p.name, p.dir, p.width) for p in m.contents().ports]
         boxes.append(Box(m.path, "hier" if m.has_submodules() else "rtl", m.name, m.module, pins,
-                         target=m, where=None))
+                         target=m, where=None, paths=[m.path]))
     return Contents(boxes, [], {})
 
 
@@ -382,10 +384,12 @@ class _Reader:
         rel = self._relative(path)
         return rel if self.expand else re.sub(r"\[-?\d+\]", "[*]", rel)
 
-    def _add_net(self, path, width):
+    def _add_net(self, path, width, symbol):
         key = self._key(path)
         self.known[path] = key
-        self.nets.setdefault(key, Net(key, key, width))
+        net = self.nets.setdefault(key, Net(key, key, width))
+        if symbol is not None:
+            net.symbols.append(symbol)
         return key
 
     def _resolve(self, symbol):
@@ -469,18 +473,18 @@ class _Reader:
     def _declare(self):
         for s in _members(self.body):
             if s.kind in (K.Net, K.Variable):
-                self._add_net(s.hierarchicalPath, _width(s.type))
+                self._add_net(s.hierarchicalPath, _width(s.type), s)
                 self.declared[s.hierarchicalPath] = s.location
             elif _is_interface(s):
                 first = next(_flatten(s)) if s.kind == K.InstanceArray else s
-                self._add_net(s.hierarchicalPath, first.definition.name)
+                self._add_net(s.hierarchicalPath, first.definition.name, s)
                 self.interfaces.add(s.hierarchicalPath)
         ports = []
         for p in self.body.portList:
             if p.kind == K.InterfacePort:
                 actual, modport = p.connection or (None, None)
                 width = p.interfaceDef.name if p.interfaceDef else "interface"
-                key = self._add_net(p.hierarchicalPath, width)
+                key = self._add_net(p.hierarchicalPath, width, actual)
                 self.interfaces.add(p.hierarchicalPath)
                 if actual is not None:
                     # Names used inside this module resolve to the interface instance outside it.
@@ -509,6 +513,7 @@ class _Reader:
         for members in groups.values():
             path, box = members[0]
             box.count = len(members)
+            box.paths = [self.prefix + p for p, _ in members]
             box.name = _range_name([p for p, _ in members])
             boxes.append(box)
         self._guess_directions(boxes)
