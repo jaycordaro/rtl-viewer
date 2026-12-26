@@ -18,6 +18,8 @@ Browse a SystemVerilog codebase as block diagrams: modules are boxes, signals ar
 The yellow box stands for the module's own `always` and `assign` code, so signals that pass through it
 have somewhere to go.
 
+- The tree on the left opens any instance. The box above it finds modules, instances and signals. See
+  below.
 - Click a wire to highlight it and list what it connects. Hover for a tooltip.
 - Right-click a box for its RTL or the place where it is instantiated.
 - Right-click a wire, a pin or a port to trace its drivers or loads. See below.
@@ -30,6 +32,20 @@ have somewhere to go.
 - Cmd+[ goes back, Cmd+Up goes to the enclosing module, Cmd+R reads the files again.
 - Identical instances from a generate loop or instance array share one box. "Expand arrays" splits them.
 - An interface is drawn as one thick wire.
+
+## Hierarchy and search
+
+The tree follows the diagram. Click an instance to open it; one without submodules is selected in the
+diagram of its parent. Cmd+B hides the panel.
+
+Cmd+P goes to the search box. Return opens the first result, the arrow keys reach the others.
+
+- Type part of a name, in any case: `valid`. `*` and `?` are wildcards.
+- With a dot it is part of a path: `u_tx.sh` finds `sh` in `u_tx`, `u_cpu.` lists what is in `u_cpu`.
+- A signal in several instances of a module is one result. It opens in the instance nearest to the one
+  shown; add part of the path to choose another.
+- Parameters, types, functions and variables local to a block are not found.
+- At most 300 results are listed.
 
 ## Trace drivers and loads
 
@@ -101,5 +117,5 @@ plane tab from RTL.
 
 `model.py` reads the design with slang, `layout.py` places and routes, `diagram.py` and `source_view.py`
 are the two panes, `tracing.py` finds drivers and loads and `trace_view.py` lists them,
-`source_index.py` finds what a name in the source stands for, `sv_viewer.py` is the window, `asm_link.py` starts asm2rtl.
+`source_index.py` finds what a name in the source stands for, `search.py` finds names and `nav_view.py` is the panel with the tree, `sv_viewer.py` is the window, `asm_link.py` starts asm2rtl.
 `yosys_link.py` runs Yosys and `netlist.py` turns its result into a schematic. Tests: `python -m pytest tests` (needs pytest).

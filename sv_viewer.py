@@ -18,10 +18,12 @@ from PyQt6.QtWidgets import (QApplication, QCheckBox, QDialog, QFileDialog, QLab
 
 import asm_link
 import model
+import search
 import theme
 import tracing
 import yosys_link
 from diagram import Diagram
+from nav_view import NavView
 from netlist import Netlist
 from source_index import SourceIndex
 from source_view import SourceView
@@ -64,6 +66,12 @@ class Window(QMainWindow):
         column.addWidget(self.crumbs)
         column.addWidget(self.diagram, 1)
         split = QSplitter()
+        self.nav = NavView(self.colors)
+        self.nav.place_chosen.connect(self.open_place)
+        self.nav.entry_chosen.connect(self.open_entry)
+        self.nav.source_wanted.connect(self._show_module)
+        self.nav.schematic_wanted.connect(self.show_schematic)
+        split.addWidget(self.nav)
         split.addWidget(left)
         self.source.word_clicked.connect(self.click_word)
         self.source.fill_menu = self._word_menu
@@ -75,9 +83,9 @@ class Window(QMainWindow):
         right.setStretchFactor(0, 3)
         right.setStretchFactor(1, 2)
         split.addWidget(right)
-        split.setStretchFactor(0, 3)
-        split.setStretchFactor(1, 2)
-        split.setSizes([900, 560])
+        for i, stretch in enumerate((0, 3, 2)):
+            split.setStretchFactor(i, stretch)
+        split.setSizes([260, 740, 460])
         self.setCentralWidget(split)
 
         self.diagram.box_clicked.connect(self.click)
@@ -108,6 +116,7 @@ class Window(QMainWindow):
         self.setWindowTitle("SV Viewer")
         self.crumbs.setText("Open a folder that contains SystemVerilog files")
         self.resize(1460, 860)
+        self.diagram.setFocus()                  # not the search box, so that Backspace goes back
 
     def _build_toolbar(self):
         bar = QToolBar(movable=False)
@@ -132,6 +141,11 @@ class Window(QMainWindow):
         self.back_action = action("Back", self.back, "Ctrl+[", "Backspace",
                                   tip="Previous diagram")
         self.up_action = action("Up", self.up, "Ctrl+Up", tip="Enclosing module")
+        bar.addSeparator()
+        self.nav_action = action("Hierarchy", lambda: self.nav.setVisible(self.nav.isHidden()),
+                                 "Ctrl+B", tip="Show or hide the hierarchy and search")
+        action("Find", self.nav.focus_search, "Ctrl+P", "Ctrl+Shift+F",
+               tip="Find a module, instance or signal")
         bar.addSeparator()
         action("Fit", self.diagram.fit, "Ctrl+0", tip="Fit the diagram in the window")
         action("Zoom in", lambda: self.diagram.zoom(1.25), "Ctrl+=", "Ctrl++", tip="Zoom in")
@@ -209,6 +223,7 @@ class Window(QMainWindow):
         self.index = SourceIndex(design)
         self._stop_yosys()
         self.netlists = {}
+        self.nav.show_design(design)
         self.traces.clear()              # its rows refer to the old design
         count, self.report = design.problems()
         self.problems.setText(f"{count} problem{'s' * (count != 1)} in the source")
@@ -256,7 +271,9 @@ class Window(QMainWindow):
             self.go(self._parent(self.here))
 
     def _parent(self, module):
-        path = module.path
+        return self._parent_of(module.path)
+
+    def _parent_of(self, path):
         while "." in path:                   # generate blocks are path steps but not modules
             path = path.rpartition(".")[0]
             found = self.design.find(path)
@@ -268,6 +285,7 @@ class Window(QMainWindow):
         file, line, _ = box.target.source()
         self.source.show_file(file, line, html.escape(box.module), box.target)
         self.diagram.select(box.id)
+        self.nav.select(box.target.path)
 
     def show_use(self, box):
         note = {"unresolved": "no source found for ", "reg": "", "gate": ""}.get(
@@ -305,7 +323,52 @@ class Window(QMainWindow):
             here = module
         if self.schematic or (here and here.path) != (self.here and self.here.path):
             self.go(here)
+        if box:
+            self.nav.select(box)
         return self.diagram.reveal(signals, box)
+
+    # ---- from the hierarchy and the search
+    def _show_module(self, module):
+        file, line, _ = module.source()
+        self.source.show_file(file, line, html.escape(module.module), module)
+
+    def open_place(self, place):
+        """Open an instance, or show the box of one that has nothing to open."""
+        module = place.module(self.design)
+        if module is None:                       # no source: show where it is used
+            self._reveal(self._parent_of(place.path), [], place.path)
+            self.source.show_file(*self.design.locate(place.symbol.location),
+                                  html.escape(f"no source found for {place.symbol.definitionName}"),
+                                  self.here)
+            return
+        if module.symbol.isInterface:            # a wire
+            self._reveal(self._parent(module), [module.path])
+        elif not module.has_submodules():
+            self._reveal(module, [])
+        elif self.schematic or self.here is None or self.here.path != module.path:
+            self.go(module)
+        self.nav.select(module.path if not module.symbol.isInterface else self.here.path)
+        self._show_module(module)
+        self.info.setText(html.escape(module.path))
+
+    def open_entry(self, entry):
+        """Open what a search found, in the instance nearest to the one shown."""
+        if not entry.places:
+            file, line, _ = self.design.extent(entry.definition)
+            self.source.show_file(file, line, html.escape(entry.name))
+            self.info.setText(f"{html.escape(entry.name)} is not used in the design")
+            return
+        place = entry.places[0]
+        if entry.kind != search.SIGNAL:
+            self.open_place(place)
+            return
+        module = place.module(self.design)
+        symbols = self.index.signals(module, entry.name)
+        drawn = self._reveal(module, [f"{place.path}.{entry.name}"])
+        for s in symbols[:1]:
+            self.source.show_file(*self.design.locate(s.location), html.escape(entry.module), module)
+        self.info.setText(f"<b>{html.escape(entry.name)}</b>: signal in {html.escape(module.path)}"
+                          + ("" if drawn else ", not drawn as a wire in this diagram"))
 
     # ---- from the source to the diagram
     def _name(self, word):
@@ -498,6 +561,7 @@ class Window(QMainWindow):
         self.info.setText(text)
         if page and page.keys:
             self.diagram.light_nets(page.keys)
+        self.nav.select(self.here.path if self.here else "")
         self._update_crumbs()
         self._update_actions()
 
