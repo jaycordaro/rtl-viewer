@@ -74,7 +74,8 @@ the signal highlighted in the diagram it belongs to. A single result opens at on
 
 ## Schematics
 
-This needs [Yosys](https://github.com/YosysHQ/yosys) 0.67 or later: `pip install yowasp-yosys` in the
+A schematic of a module may be viewed by right clicking the mouse and selecting 'Show schematic' 
+This requires [Yosys](https://github.com/YosysHQ/yosys) 0.67 or later: `pip install yowasp-yosys` in the
 viewer's environment or in a `.venv` beside `sv_viewer.py`, or a `yosys` on the path. `$YOSYS` can name another one.
 
 "Show schematic" compiles the module as it is used in the design, with its parameters. Registers and
@@ -88,7 +89,7 @@ memories are green, operators yellow. Click one to see its code.
 - A schematic of more than 300 cells is not drawn; look at the logic around a signal instead. That view
   stops at the nearest 120 cells.
 - Yosys simplifies: it removes constant and unused logic, and turns "keep the old value" into a
-  register's enable. Some cells it makes have no line in the source.
+  register's enable. Some cells it synthesizes have no line in the source.
 - Delays, `initial` blocks and assertions are left out. Modules without source are empty boxes.
 - If other code stops the design from compiling, the module is compiled alone. The status bar says so.
 - A module with an interface port that names no modport is drawn as part of the module around it.
@@ -96,10 +97,10 @@ memories are green, operators yellow. Click one to see its code.
 ## View as ASM + datapath
 
 The option appears when an asm2rtl folder is found beside this one, in your home folder, or where the
-`ASM2RTL` environment variable points. asm2rtl runs in its own `.venv` if it has one.
+`ASM2RTL` environment variable points to the asm2rtl location. asm2rtl runs in its own `.venv` if it has one.
 
-The module opens as a new chart in asm2rtl. Datapath operations are drawn as register transfers in the
-chart's boxes; what does not depend on the state is under Other logic. asm2rtl does not fill its Data
+The module opens as a new chart in asm2rtl. asm2rtl can draw datapath operations in the different states as register transfers in the
+chart's boxes; what does not depend on the state is under Other logic. Currently, asm2rtl does not fill its Data
 plane tab from RTL.
 
 - The module needs a state machine that asm2rtl can read. If it has none, you get asm2rtl's reason.
@@ -115,7 +116,16 @@ plane tab from RTL.
 
 ## Code
 
-`model.py` reads the design with slang, `layout.py` places and routes, `diagram.py` and `source_view.py`
-are the two panes, `tracing.py` finds drivers and loads and `trace_view.py` lists them,
-`source_index.py` finds what a name in the source stands for, `search.py` finds names and `nav_view.py` is the panel with the tree, `sv_viewer.py` is the window, `asm_link.py` starts asm2rtl.
-`yosys_link.py` runs Yosys and `netlist.py` turns its result into a schematic. Tests: `python -m pytest tests` (needs pytest).
+- `model.py` reads the design with slang
+- `layout.py` places and routes
+- `diagram.py` and `source_view.py` are the two panes
+- `tracing.py` finds drivers and loads
+- `trace_view.py` lists them
+- `source_index.py` finds what a name in the source stands for
+- `search.py` finds names
+- `nav_view.py` is the panel with the tree
+- `sv_viewer.py` is the window
+- `asm_link.py` starts asm2rtl
+- `yosys_link.py` runs Yosys and `netlist.py` turns its result into a schematic
+
+Tests: `python -m pytest tests` (needs pytest).
