@@ -74,7 +74,7 @@ the signal highlighted in the diagram it belongs to. A single result opens at on
 
 ## Schematics
 
-A schematic of a module may be viewed by right clicking the mouse and selecting 'Show schematic' 
+To view a module's schematic, right-click its box and choose "Show schematic".
 This requires [Yosys](https://github.com/YosysHQ/yosys) 0.67 or later: `pip install yowasp-yosys` in the
 viewer's environment or in a `.venv` beside `sv_viewer.py`, or a `yosys` on the path. `$YOSYS` can name another one.
 
@@ -96,8 +96,8 @@ memories are green, operators yellow. Click one to see its code.
 
 ## View as ASM + datapath
 
-The option appears when an asm2rtl folder is found beside this one, in your home folder, or where the
-`ASM2RTL` environment variable points to the asm2rtl location. asm2rtl runs in its own `.venv` if it has one.
+The option appears when an asm2rtl folder is found beside this one, in your home folder, or at the
+location given by the `ASM2RTL` environment variable. asm2rtl runs in its own `.venv` if it has one.
 
 The module opens as a new chart in asm2rtl. asm2rtl can draw datapath operations in the different states as register transfers in the
 chart's boxes; what does not depend on the state is under Other logic. Currently, asm2rtl does not fill its Data
@@ -120,7 +120,7 @@ plane tab from RTL.
 - `layout.py` places and routes
 - `diagram.py` and `source_view.py` are the two panes
 - `tracing.py` finds drivers and loads
-- `trace_view.py` lists them
+- `trace_view.py` lists the drivers and loads
 - `source_index.py` finds what a name in the source stands for
 - `search.py` finds names
 - `nav_view.py` is the panel with the tree
